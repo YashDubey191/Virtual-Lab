@@ -1,0 +1,27 @@
+# Signing secrets — never commit these
+*.jks
+*.keystore
+keystore.properties
+
+# Dependencies and generated web bundle
+node_modules/
+www/
+
+# Android build output
+android/build/
+android/app/build/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/capacitor-cordova-android-plugins/build/
+*.apk
+*.aab
+
+# Test output
+test-results/
+tests/screenshots/
+playwright-report/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db

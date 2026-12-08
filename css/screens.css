@@ -899,22 +899,36 @@ input[type="range"].range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 
 .sk-card { padding: 20px; border-radius: 20px; display: flex; flex-direction: column; gap: 12px; }
 
 /* ----------------------------------------------------------
-   15. Print
+   15. Settings
    ---------------------------------------------------------- */
-@media print {
-  body { background: #fff !important; color: #000 !important; }
-  .bg-blobs, .bg-noise, #sidebar, #tabbar, #topbar, .toast-region, .submit-bar, .no-print { display: none !important; }
-  .view-wrap { margin: 0 !important; padding: 0 !important; max-width: 100% !important; }
-  .panel, .exp-hero, .stepper, .stat, .badge {
-    background: #fff !important; border: 1px solid #ddd !important;
-    box-shadow: none !important;
-    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
-    color: #000 !important; page-break-inside: avoid;
-  }
-  .panel::before, .exp-hero::before { display: none !important; }
-  a { color: #000 !important; text-decoration: none !important; }
-  h1, h2, h3 { color: #000 !important; }
-  .print-title { display: block !important; margin-bottom: 16px; font-size: 22px; font-weight: 600; }
-  .print-title small { display: block; font-size: 12px; font-weight: 400; color: #555; margin-top: 2px; }
+.settings { max-width: 640px; }
+.settings__group { margin-bottom: 14px; }
+.settings__title { font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -.011em; }
+.settings__text { font-size: 14px; line-height: 20px; color: var(--ink-3); margin-top: 4px; }
+.settings__list { padding-top: 6px; padding-bottom: 6px; }
+.settings__row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 52px; padding: 4px 2px;
+  color: var(--ink-1); font-size: 16px;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
 }
-.print-title { display: none; }
+.settings__row:last-child { border-bottom: 0; }
+.settings__row:hover { text-decoration: none; }
+.settings__row > span:first-child { display: inline-flex; align-items: center; gap: 12px; }
+.settings__row > span:first-child svg { color: var(--blue); }
+.settings__row > svg { color: var(--ink-4); flex: none; }
+.settings .input-group .input { flex: 1; min-width: 0; }
+.settings .input-group .btn { flex: none; }
+.segmented__btn { min-width: 0; padding: 0 8px; }
+
+/* Touch screens have no hover: keep the row edit / delete buttons visible. */
+@media (hover: none) {
+  .obs-table .row-actions { opacity: 1; }
+}
+
+/* Five tabs on narrow phones: keep labels on one line. */
+@media (max-width: 380px) {
+  #tabbar { left: 8px; right: 8px; padding: 5px; }
+  .tabbar__item { padding: 4px 2px; font-size: 9.5px; letter-spacing: -.01em; }
+}

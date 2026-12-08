@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- Virtual Lab mark: a conical flask with a wavy liquid line and bubbles.
+       Drawn on a 108-unit grid so it maps 1:1 to an Android adaptive-icon layer
+       (keep content inside the central 66-unit safe zone). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2E8BFF"/>
+      <stop offset="1" stop-color="#0062CC"/>
+    </linearGradient>
+  </defs>
+  <rect id="background" width="108" height="108" fill="url(#bg)"/>
+  <g id="foreground">
+    <!-- liquid -->
+    <path fill="#FFFFFF" fill-opacity="0.92"
+          d="M38.6 61.5 C43 59 47.5 59 52 61.5 C56.5 64 61 64 65.4 61.5 L69.4 61.5 L76.3 72.9 C78.5 76.6 76.4 80 72.1 80 L35.9 80 C31.6 80 29.5 76.6 31.7 72.9 Z"/>
+    <!-- bubbles in the liquid -->
+    <circle cx="47" cy="71.5" r="3" fill="#0A6FE6"/>
+    <circle cx="58.5" cy="68.5" r="2" fill="#0A6FE6"/>
+    <circle cx="62" cy="75" r="1.6" fill="#0A6FE6"/>
+    <!-- flask outline -->
+    <path fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"
+          d="M47.5 30 L47.5 46.5 L30.2 74.6 C27.6 78.9 30.1 82.5 35.2 82.5 L72.8 82.5 C77.9 82.5 80.4 78.9 77.8 74.6 L60.5 46.5 L60.5 30"/>
+    <!-- rim -->
+    <path fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" d="M43.5 28 L64.5 28"/>
+    <!-- rising bubbles -->
+    <circle cx="55.5" cy="51" r="2.3" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+    <circle cx="51.6" cy="40.5" r="1.6" fill="#FFFFFF"/>
+  </g>
+</svg>

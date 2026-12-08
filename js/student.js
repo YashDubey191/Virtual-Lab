@@ -1,7 +1,7 @@
 /* ============================================================
-   student.js — final: onboarding, hero greeting, progress card,
-                per-experiment sims, flip cards (Phase 8),
-                lens + pH experiments wired in.
+   student.js — name screen, home, experiments + simulators,
+                quizzes, progress, settings.
+   Single person per device; all data stays in localStorage.
    ============================================================ */
 
 (function () {
@@ -9,94 +9,60 @@
 
   const {
     $, $$, h, fmt, clamp, wait, debounce, escapeHtml,
-    store, bus, router, theme, toast, palette, icons,
-    attachSpecular, attachTilt, observeReveals, countUp,
-    ensureSeed, ready
+    store, bus, router, theme, toast, palette, icons, dialogs,
+    attachSpecular, attachTilt, observeReveals, countUp, ready
   } = VL;
 
   /* ============================================================
-     Session + guards
+     Profile + data accessors
      ============================================================ */
-  function session() { return store.get('session'); }
-  function signIn(user) {
-    store.set('session', {
-      id: user.id, role: user.role, name: user.name, email: user.email,
-      avatar: user.avatar || user.name.split(' ').map(w => w[0]).join('').slice(0, 2)
-    });
-    bus.emit('auth');
+  function profile() { return store.get('profile'); }
+  function initials(name) {
+    return String(name || '').trim().split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || '·';
   }
-  function signOut() { store.update(s => { delete s.session; }); bus.emit('auth'); }
-
-  VL.guardStudent = (fn) => (params, meta) => {
-    const s = session();
-    if (!s) { router.replace('/signin'); return; }
-    if (s.role !== 'student') { router.replace('/admin'); return; }
-    fn(params, meta);
-  };
-  VL.guardAdmin = (fn) => (params, meta) => {
-    const s = session();
-    if (!s) { router.replace('/signin'); return; }
-    if (s.role !== 'admin') { toast.warn("That area is for teachers — taking you home."); router.replace('/home'); return; }
+  VL.requireProfile = (fn) => (params, meta) => {
+    if (!profile()) { router.replace('/welcome'); return; }
     fn(params, meta);
   };
 
-  /* ============================================================
-     Data accessors
-     ============================================================ */
-  function experiments() { return store.get('experiments', []) || []; }
+  function experiments() { return VL.EXPERIMENTS; }
   function experimentById(id) { return experiments().find(e => e.id === id); }
-  function submissions() { return store.get('submissions', []) || []; }
+  function reports() {
+    return (store.get('reports', []) || []).slice().sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  }
+  function quizResults() { return store.get('quizResults', {}) || {}; }
   function drafts() { return store.get('drafts', {}) || {}; }
-  function draftKey(uid, eid) { return `${uid}::${eid}`; }
 
-  function mySubmissions(userId) {
-    return submissions().filter(s => s.studentId === userId)
-      .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+  function statusFor(expId) {
+    if (reports().some(r => r.experimentId === expId)) return 'done';
+    const d = drafts()[expId];
+    if (d && ((d.readings && d.readings.length) || (d.conclusion || '').trim())) return 'in-progress';
+    return 'new';
   }
-  function statusFor(userId, expId) {
-    const mine = mySubmissions(userId).filter(s => s.experimentId === expId);
-    if (!mine.length) {
-      const d = drafts()[draftKey(userId, expId)];
-      if (d && (d.readings?.length || d.conclusion || Object.keys(d.answers || {}).length)) return 'in-progress';
-      return 'new';
-    }
-    const latest = mine[0];
-    return latest.status === 'graded' ? 'graded' : latest.status === 'changes' ? 'changes' : 'submitted';
-  }
+  const STATUS_LABEL = { 'new': 'Not started', 'in-progress': 'In progress', 'done': 'Completed' };
   function statusChip(status) {
-    const map = {
-      'new': ['chip', 'New'], 'in-progress': ['chip chip--orange', 'In progress'],
-      'submitted': ['chip chip--orange', 'Submitted'], 'graded': ['chip chip--green', 'Graded'],
-      'changes': ['chip chip--red', 'Changes asked']
-    };
-    const [cls, label] = map[status] || ['chip', status];
-    return `<span class="${cls}">${label}</span>`;
+    const cls = status === 'done' ? 'chip chip--green' : status === 'in-progress' ? 'chip chip--orange' : 'chip';
+    return `<span class="${cls}">${STATUS_LABEL[status] || status}</span>`;
   }
 
-  function todayKey() {
-    const d = new Date();
+  function dayKey(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
-  function streakDays(userId) {
-    const map = store.get('studentDays', {}) || {};
-    const days = map[userId] || {};
+  function streakDays() {
+    const days = store.get('days', {}) || {};
     let count = 0; const d = new Date();
     while (count < 400) {
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      if (!days[key]) break;
+      if (!days[dayKey(d)]) break;
       count++; d.setDate(d.getDate() - 1);
     }
     return count;
   }
-  function markActiveToday(userId) {
-    const today = todayKey();
-    store.update(s => {
-      s.studentDays = s.studentDays || {};
-      s.studentDays[userId] = s.studentDays[userId] || {};
-      s.studentDays[userId][today] = true;
-    });
+  function markActiveToday() {
+    if (!profile()) return;
+    store.update(s => { s.days = s.days || {}; s.days[dayKey(new Date())] = true; });
   }
-    // Create ONE global audio context to prevent browser blocking
+
+  // One shared audio context so the browser doesn't block repeated sounds.
   let globalAudioCtx = null;
 
   function playSound(type) {
@@ -104,11 +70,7 @@
       if (!globalAudioCtx) {
         globalAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
       }
-      
-      // Resume context if it was suspended by the browser
-      if (globalAudioCtx.state === 'suspended') {
-        globalAudioCtx.resume();
-      }
+      if (globalAudioCtx.state === 'suspended') globalAudioCtx.resume();
 
       const osc = globalAudioCtx.createOscillator();
       const gain = globalAudioCtx.createGain();
@@ -124,7 +86,7 @@
         osc.frequency.setValueAtTime(783.99, now + 0.2); // G5
         gain.gain.setValueAtTime(0.15, now);
         gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
-        osc.start(now); 
+        osc.start(now);
         osc.stop(now + 0.5);
       } else if (type === 'wrong') {
         osc.type = 'triangle';
@@ -132,123 +94,85 @@
         osc.frequency.exponentialRampToValueAtTime(110, now + 0.2); // A2
         gain.gain.setValueAtTime(0.15, now);
         gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
-        osc.start(now); 
+        osc.start(now);
         osc.stop(now + 0.3);
       }
-    } catch (e) { 
-      console.warn("Audio not supported", e); 
+    } catch (e) {
+      console.warn('Audio not supported', e);
     }
   }
-  function seedStudentExtras() { /* no-op; demo data is scrubbed by core.js */ }
 
   /* ============================================================
-     Teacher gate (Ctrl+Shift+A)
+     Dialog helper — bottom sheet on phones, centred on desktop.
+     Registered with VL.dialogs so Back / Escape closes it.
      ============================================================ */
-  VL.requestAdminAccess = function () {
-    if ($('#admin-gate')) return;
-    const scrim = document.createElement('div');
-    scrim.className = 'modal-scrim'; scrim.style.pointerEvents = 'none';
-
+  function openDialog({ title, body, foot = '', labelledBy }) {
+    const scrim = document.createElement('div'); scrim.className = 'modal-scrim open';
     const dialog = document.createElement('div');
-    dialog.id = 'admin-gate';
-    dialog.className = 'glass glass--refract';
-    dialog.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.96);z-index:81;width:min(360px,calc(100vw - 32px));padding:28px;border-radius:24px;opacity:0;transition:all .3s var(--ease-spring);display:flex;flex-direction:column;gap:16px;';
+    dialog.className = 'modal glass glass--refract open';
+    dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+    const titleId = labelledBy || ('dlg-' + Math.random().toString(36).slice(2, 8));
+    dialog.setAttribute('aria-labelledby', titleId);
     dialog.innerHTML = `
-      <div style="text-align:center">
-        <div style="width:48px;height:48px;border-radius:12px;background:var(--blue);color:white;display:grid;place-items:center;margin:0 auto 12px">${icons.svg('user', { size: 24 })}</div>
-        <h2 style="font-size:20px;font-weight:600;letter-spacing:-.018em">Teacher Access</h2>
-        <p style="color:var(--ink-3);font-size:14px;margin-top:4px">Enter the teacher code to unlock the admin portal.</p>
+      <div class="modal__head">
+        <div class="modal__title" id="${titleId}">${title}</div>
+        <button class="icon-btn" type="button" data-close aria-label="Close">${icons.svg('x', { size: 16 })}</button>
       </div>
-      <input class="input" id="gate-code" type="password" maxlength="20" placeholder="Secret code" autocomplete="off" style="text-align:center;letter-spacing:4px;font-size:18px">
-      <div style="display:flex;gap:8px">
-        <button class="btn" type="button" id="gate-cancel" style="flex:1">Cancel</button>
-        <button class="btn btn--primary" type="button" id="gate-submit" style="flex:1">Unlock</button>
-      </div>`;
-
-    document.body.appendChild(scrim);
-    document.body.appendChild(dialog);
-
-    requestAnimationFrame(() => {
-      scrim.classList.add('open'); scrim.style.pointerEvents = '';
-      dialog.style.opacity = '1'; dialog.style.transform = 'translate(-50%,-50%) scale(1)';
-    });
-
-    const input = dialog.querySelector('#gate-code');
+      <div class="modal__body">${body}</div>
+      ${foot ? `<div class="modal__foot">${foot}</div>` : ''}`;
+    document.body.appendChild(scrim); document.body.appendChild(dialog);
+    let closed = false;
     const close = () => {
-      scrim.classList.remove('open');
-      dialog.style.opacity = '0'; dialog.style.transform = 'translate(-50%,-50%) scale(.96)';
-      setTimeout(() => { scrim.remove(); dialog.remove(); }, 300);
+      if (closed) return; closed = true;
+      dialogs.remove(close);
+      dialog.remove(); scrim.remove();
     };
-
-    const _secret = atob('dGVhY2gyMDI2');
-
+    dialogs.push(close);
     scrim.addEventListener('click', close);
-    dialog.querySelector('#gate-cancel').addEventListener('click', close);
-    dialog.querySelector('#gate-submit').addEventListener('click', () => {
-      if (input.value.trim().toLowerCase() === _secret) {
-        const admin = (store.get('users', []) || []).find(u => u.role === 'admin');
-        signIn(admin);
-        close();
-        toast.success('Welcome back, Dr. Iyer.');
-        router.go('/admin');
-      } else {
-        input.style.borderColor = 'var(--red)';
-        toast.error('Incorrect code. Try again.');
-        setTimeout(() => input.style.borderColor = '', 800);
-      }
-    });
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') dialog.querySelector('#gate-submit').click(); });
-    setTimeout(() => input.focus(), 100);
-  };
+    dialog.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
+    return { dialog, close };
+  }
+  // Close any open dialog when the page changes (e.g. browser back).
+  bus.on('route', () => { while (dialogs.count) dialogs.closeTop(); });
 
   /* ============================================================
      Nav + shell
      ============================================================ */
-   const NAV_STUDENT = [
+  const NAV = [
     { href: '#/home',        label: 'Home',        icon: 'home' },
     { href: '#/experiments', label: 'Experiments', icon: 'flask' },
-    { href: '#/quizzes',     label: 'Quizzes',     icon: 'clipboard' }, // <--- NEW
-    { href: '#/progress',    label: 'Progress',    icon: 'chart' }
+    { href: '#/quizzes',     label: 'Quizzes',     icon: 'clipboard' },
+    { href: '#/progress',    label: 'Progress',    icon: 'chart' },
+    { href: '#/settings',    label: 'Settings',    icon: 'settings' }
   ];
-    const NAV_ADMIN = [
-    { href: '#/admin',              label: 'Dashboard',   icon: 'chart' },
-    { href: '#/admin/experiments',  label: 'Experiments', icon: 'flask' },
-    { href: '#/admin/submissions',  label: 'Submissions', icon: 'clipboard' },
-    { href: '#/admin/students',     label: 'Students',    icon: 'users' },
-    { href: '#/admin/batches',      label: 'Batches',     icon: 'clipboard' }
-  ];
-  function currentNavList() { const s = session(); if (!s) return []; return s.role === 'admin' ? NAV_ADMIN : NAV_STUDENT; }
+  function currentNavList() { return profile() ? NAV : []; }
 
   function renderShell() {
     const app = $('#app');
     if (!$('#view', app)) app.insertAdjacentHTML('beforeend', '<main id="view" tabindex="-1"></main>');
-    const s = session();
+    const p = profile();
     $('#sidebar', app)?.remove(); $('#tabbar', app)?.remove(); $('#topbar', app)?.remove();
-    if (!s) return;
+    if (!p) return;
 
     const items = currentNavList();
     const here = '#' + (location.hash.replace(/^#/, '') || '/home');
-    const isAdmin = s.role === 'admin';
-        const titleMap = {
-      '#/home': 'Virtual Lab', '#/experiments': 'Experiments','#/quizzes': 'Quizzes', '#/progress': 'Progress',
-      '#/admin': 'Admin', '#/admin/experiments': 'Experiments',
-      '#/admin/submissions': 'Submissions', '#/admin/students': 'Students',
-      '#/admin/batches': 'Batches'
+    const titleMap = {
+      '#/home': 'Virtual Lab', '#/experiments': 'Experiments', '#/quizzes': 'Quizzes',
+      '#/progress': 'Progress', '#/settings': 'Settings'
     };
 
     const side = document.createElement('aside');
     side.id = 'sidebar'; side.className = 'glass';
-    side.setAttribute('aria-label', isAdmin ? 'Admin navigation' : 'Primary navigation');
+    side.setAttribute('aria-label', 'Primary navigation');
     side.innerHTML = `
       <div class="sidebar__brand">${icons.svg('flask')}<b>Virtual Lab</b></div>
       <div class="sidebar__group"><span class="sidebar__lens" aria-hidden="true"></span>
         ${items.map(it => `<a class="sidebar__item" href="${it.href}" data-href="${it.href}">${icons.svg(it.icon, { size: 20 })}<span>${it.label}</span></a>`).join('')}
       </div>
       <div class="sidebar__foot">
-        <span class="avatar" aria-hidden="true">${escapeHtml(s.avatar || '')}</span>
-        <span class="sidebar__who"><b>${escapeHtml(s.name)}</b><span>${escapeHtml(s.email)}</span></span>
+        <span class="avatar" aria-hidden="true">${escapeHtml(initials(p.name))}</span>
+        <span class="sidebar__who"><b>${escapeHtml(p.name)}</b><span>Saved on this device</span></span>
         <button class="icon-btn" type="button" data-action="theme" aria-label="Change theme">${icons.svg(theme.resolved() === 'dark' ? 'moon' : 'sun', { size: 18 })}</button>
-        <button class="icon-btn" type="button" data-action="signout" aria-label="Sign out">${icons.svg('logout', { size: 18 })}</button>
       </div>`;
     app.appendChild(side);
 
@@ -322,13 +246,19 @@
     const el = e.target.closest('[data-action]'); if (!el) return;
     const a = el.getAttribute('data-action');
     if (a === 'theme') cycleVisibleTheme(e);
-    else if (a === 'signout') { signOut(); toast.info('Signed out. See you soon.'); router.replace('/signin'); }
     else if (a === 'palette') palette.show();
   });
 
   /* ============================================================
      View helpers
      ============================================================ */
+  // The simulator on the current experiment page; stopped when the page changes
+  // so its animation loop doesn't keep running in the background.
+  let activeSim = null;
+  function stopActiveSim() {
+    if (activeSim) { try { activeSim.destroy(); } catch (err) { console.warn('[sim destroy]', err); } activeSim = null; }
+  }
+
   function setView(node) {
     const v = $('#view'); if (!v) return;
     v.innerHTML = ''; v.appendChild(node); window.scrollTo(0, 0);
@@ -351,164 +281,64 @@
   }
 
   /* ============================================================
-     Onboarding
+     Welcome — one question: "What's your name?"
+     No account, no e-mail, no password. The name stays on this device.
      ============================================================ */
-    /* ============================================================
-     Onboarding / Auth
-     ============================================================ */
-  async function hashPassword(password) {
-    const msgUint8 = new TextEncoder().encode(password);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', msgUint8);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  function onboardingView() {
+  function welcomeView() {
     const root = document.createElement('div');
     root.className = 'signin';
-    let isSignup = false;
 
     root.innerHTML = `
       <div class="signin__card glass glass--refract">
         <div class="signin__brand">
           <span class="signin__mark">${icons.svg('flask', { size: 28, sw: 1.75 })}</span>
           <h1>Virtual Lab</h1>
-          <p id="auth-subtitle">Sign in to continue your progress.</p>
+          <p>Practise science experiments on your phone.</p>
         </div>
 
-        <form id="onboarding-form" style="display:flex;flex-direction:column;gap:16px" novalidate>
-          <div class="field" id="name-group" style="display:none">
-            <label class="field__label" for="on-name">Your name</label>
-            <input class="input" id="on-name" name="name" type="text" minlength="2" maxlength="60" autocomplete="name" placeholder="e.g. Aarav Sharma">
+        <form id="welcome-form" style="display:flex;flex-direction:column;gap:16px" novalidate>
+          <div class="field">
+            <label class="field__label" for="on-name" style="font-size:17px;line-height:22px;font-weight:600;color:var(--ink-1)">What's your name?</label>
+            <input class="input" id="on-name" name="name" type="text" maxlength="40" autocomplete="given-name" autocapitalize="words" enterkeyhint="go" placeholder="e.g. Aarav">
+            <span class="field__hint">We use it to greet you. It stays on this device.</span>
             <span class="field__error" id="on-name-err" hidden></span>
           </div>
-          <div class="field">
-            <label class="field__label" for="on-email">Email</label>
-            <input class="input" id="on-email" name="email" type="email" autocomplete="email" placeholder="you@student.edu" required>
-            <span class="field__error" id="on-email-err" hidden></span>
-          </div>
-          <div class="field">
-            <label class="field__label" for="on-pass">Password</label>
-            <input class="input" id="on-pass" name="password" type="password" minlength="4" placeholder="••••••••" required>
-            <span class="field__error" id="on-pass-err" hidden></span>
-          </div>
-          <button class="btn btn--primary btn--lg" type="submit" id="auth-btn">
-            <span>Sign In</span>${icons.svg('arrow-right', { size: 18 })}
+          <button class="btn btn--primary btn--lg" type="submit" id="start-btn">
+            <span>Start</span>${icons.svg('arrow-right', { size: 18 })}
           </button>
         </form>
-        
-        <div style="text-align:center; margin-top: 10px;">
-          <button type="button" class="btn btn--ghost btn--sm" id="toggle-auth" style="font-weight: 500; color: var(--blue);">
-            Don't have an account? Sign Up
-          </button>
-        </div>
       </div>`;
 
-    const form = root.querySelector('#onboarding-form');
-    const nameGroup = root.querySelector('#name-group');
+    const form = root.querySelector('#welcome-form');
     const nameEl = root.querySelector('#on-name');
-    const emailEl = root.querySelector('#on-email');
-    const passEl = root.querySelector('#on-pass');
-    const submitBtn = root.querySelector('#auth-btn');
-    const subtitle = root.querySelector('#auth-subtitle');
-    const toggleBtn = root.querySelector('#toggle-auth');
-    
     const nameErr = root.querySelector('#on-name-err');
-    const emailErr = root.querySelector('#on-email-err');
-    const passErr = root.querySelector('#on-pass-err');
 
-    toggleBtn.addEventListener('click', () => {
-      isSignup = !isSignup;
-      nameGroup.style.display = isSignup ? 'flex' : 'none';
-      nameEl.required = isSignup;
-      submitBtn.innerHTML = `<span>${isSignup ? 'Create Account' : 'Sign In'}</span>${icons.svg('arrow-right', { size: 18 })}`;
-      subtitle.textContent = isSignup ? 'Create an account to save your progress.' : 'Sign in to continue your progress.';
-      toggleBtn.textContent = isSignup ? 'Already have an account? Sign In' : "Don't have an account? Sign Up";
-      nameErr.hidden = true; emailErr.hidden = true; passErr.hidden = true;
-    });
-
-    function showErr(node, msg) { node.textContent = msg; node.hidden = false; }
-
-    form.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
-      nameErr.hidden = true; emailErr.hidden = true; passErr.hidden = true;
-
-      const name = nameEl.value.trim();
-      const email = emailEl.value.trim().toLowerCase();
-      const pass = passEl.value;
-
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        showErr(emailErr, 'Please enter a valid email address.');
+      nameErr.hidden = true;
+      const name = VL.cleanName(nameEl.value);
+      if (!name) {
+        nameErr.textContent = 'Please type your name.';
+        nameErr.hidden = false;
+        nameEl.focus();
         return;
       }
-      if (pass.length < 4) {
-        showErr(passErr, 'Password must be at least 4 characters.');
-        return;
-      }
-      if (isSignup && name.length < 2) {
-        showErr(nameErr, 'Please enter your name (at least 2 characters).');
-        return;
-      }
-
-      const users = store.get('users', []) || [];
-      const existing = users.find(u => (u.email || '').toLowerCase() === email && u.role === 'student');
-      const passHash = await hashPassword(pass);
-
-      if (isSignup) {
-        if (existing) {
-          showErr(emailErr, 'An account with this email already exists.');
-          return;
-        }
-        const initials = name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
-        const newUser = {
-          id: 'u_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-          role: 'student', name, email, avatar: initials, passwordHash: passHash, createdAt: Date.now()
-        };
-        store.update(s => { s.users = s.users || []; s.users.push(newUser); });
-        signIn(newUser);
-      } else {
-        if (!existing) {
-          showErr(emailErr, "No account found with this email.");
-          return;
-        }
-        if (existing.passwordHash && existing.passwordHash !== passHash) {
-          showErr(passErr, 'Incorrect password.');
-          return;
-        }
-        // If legacy account with no password, set it now
-        if (!existing.passwordHash) {
-           store.update(s => {
-             const u = s.users.find(x => x.id === existing.id);
-             if (u) u.passwordHash = passHash;
-           });
-        }
-        signIn(existing);
-      }
-
-      markActiveToday(session().id);
-      renderShell();
-      toast.success(`Welcome, ${session().name.split(' ')[0]}.`);
-            // Set a flag so the home page knows to delay its entrance animation
-      sessionStorage.setItem('vl_just_logged_in', '1'); 
+      store.update(s => { s.profile = { name, createdAt: Date.now() }; });
+      markActiveToday();
+      bus.emit('profile');
+      toast.success(`Welcome, ${name.split(' ')[0]}.`);
+      // Lets the home page delay its entrance until the tick animation clears.
+      try { sessionStorage.setItem('vl_just_started', '1'); } catch (_) {}
       router.replace('/home');
-      setTimeout(() => playSuccess(), 300); // Triggers the confetti
+      setTimeout(() => playSuccess(), 300);
     });
 
-    setTimeout(() => emailEl.focus(), 100);
     return root;
   }
 
   /* ============================================================
      Home
      ============================================================ */
-  function greeting() {
-    const hr = new Date().getHours();
-    if (hr < 5) return 'Still up?';
-    if (hr < 12) return 'Good morning';
-    if (hr < 17) return 'Good afternoon';
-    if (hr < 22) return 'Good evening';
-    return 'Winding down';
-  }
   function relativeDay(ts) {
     if (!ts) return 'never';
     const d = Math.floor((Date.now() - ts) / 86400000);
@@ -517,51 +347,23 @@
     if (d < 7) return `${d} days ago`;
     return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   }
-    function myBatch(userId) {
-    const batches = store.get('batches', []) || [];
-    return batches.find(b => (b.studentIds || []).includes(userId));
-  }
 
-  function realUpcomingDeadlines(userId) {
-    const batch = myBatch(userId);
-    if (!batch || !batch.assignments) return [];
-    const now = Date.now();
-    return batch.assignments.map(a => {
-      const exp = experimentById(a.experimentId);
-      if (!exp) return null;
-      const ms = a.deadline - now;
-      const days = Math.ceil(ms / 86400000);
-      return {
-        title: exp.title,
-        subject: exp.subject,
-        days: Math.max(0, days),
-        expId: exp.id,
-        when: new Date(a.deadline)
-      };
-    }).filter(Boolean).sort((a, b) => a.days - b.days);
-  }
-      // Check if the user just logged in to trigger the delayed animation
-    const justLoggedIn = sessionStorage.getItem('vl_just_logged_in') === '1';
-    if (justLoggedIn) sessionStorage.removeItem('vl_just_logged_in');
+  function homeView() {
+    const p = profile();
+    const streak = streakDays();
 
-    const root = document.createElement('div');
-    // Add the delay class if they just logged in
-    if (justLoggedIn) root.className = 'wait-for-tick';
-
-    function homeView() {
-    const s = session();
-    const streak = streakDays(s.id);
-
-    // Check if they just logged in
-    const justLoggedIn = sessionStorage.getItem('vl_just_logged_in') === '1';
-    if (justLoggedIn) sessionStorage.removeItem('vl_just_logged_in');
+    let justStarted = false;
+    try {
+      justStarted = sessionStorage.getItem('vl_just_started') === '1';
+      if (justStarted) sessionStorage.removeItem('vl_just_started');
+    } catch (_) {}
 
     const facts = [
       "⚡ Did you know? A single lightning bolt contains about 1 billion joules of energy.",
-      "💧 Did you know? Water is the only substance on Earth that naturally exists in three states: solid, liquid, and gas.",
+      "💧 Did you know? Water is one of the few substances found naturally on Earth as a solid, a liquid and a gas.",
       "📄 Did you know? If you could fold a piece of paper 42 times, it would reach the moon.",
       "🪙 Did you know? The human body contains about 0.2 milligrams of gold.",
-      "☀️ Did you know? Light from the Sun takes exactly 8 minutes and 20 seconds to reach Earth.",
+      "☀️ Did you know? Light from the Sun takes about 8 minutes and 20 seconds to reach Earth.",
       "🌌 Did you know? A teaspoon of neutron star material would weigh about 6 billion tons.",
       "🗼 Did you know? The Eiffel Tower is about 15 centimeters taller in the summer due to thermal expansion.",
       "🔬 Did you know? There are more atoms in a single glass of water than there are glasses of water in all the oceans."
@@ -571,11 +373,10 @@
     root.innerHTML = `
       <div class="home-hero-center">
         
-        <!-- Notice the inline style here: if they just logged in, it starts invisible -->
-        <div class="hero-glass-panel" id="hero-panel" style="${justLoggedIn ? 'opacity: 0; transform: translateY(20px);' : ''}">
+        <div class="hero-glass-panel" id="hero-panel" style="${justStarted ? 'opacity: 0; transform: translateY(20px);' : ''}">
           <h1 class="hero-title">
             <span class="hero-greeting">Welcome, 👋</span><br>
-            <span class="hero-name">${escapeHtml(s.name)}.</span>
+            <span class="hero-name">${escapeHtml(p.name)}.</span>
           </h1>
           <p class="hero-sub">Get ready with your lab coat. 🥼</p>
           
@@ -602,8 +403,8 @@
       </div>
     `;
 
-    // IF THEY JUST LOGGED IN: Wait 1.6 seconds, then smoothly fade the panel in
-    if (justLoggedIn) {
+    // Just started: wait for the tick + confetti, then fade the panel in.
+    if (justStarted) {
       setTimeout(() => {
         const panel = root.querySelector('#hero-panel');
         if (panel) {
@@ -828,7 +629,6 @@
      Experiments list — Phase 8 flip cards
      ============================================================ */
   function experimentsView() {
-    const s = session();
     const all = experiments();
     const state = { q: '', subject: 'All', difficulty: 'All', sort: 'easiest' };
     const subjects = ['All', ...Array.from(new Set(all.map(e => e.subject)))];
@@ -837,7 +637,7 @@
 
     const root = document.createElement('div');
     root.innerHTML = `
-      <div class="section-head"><h2>Experiments</h2><span style="color:var(--ink-3);font-size:14px" id="exp-count">${all.length} published</span></div>
+      <div class="section-head"><h2>Experiments</h2><span style="color:var(--ink-3);font-size:14px" id="exp-count">${all.length} experiments</span></div>
       <div class="list-tools">
         <div class="search-wrap">${icons.svg('search', { size: 18 })}<input class="input" id="exp-search" type="search" placeholder="Search by title or aim…" aria-label="Search experiments"></div>
         <div class="filters">
@@ -864,20 +664,10 @@
       return list;
     }
 
-        function card(e) {
-      const status = statusFor(s.id, e.id);
+    function card(e) {
+      const status = statusFor(e.id);
       const info = EXP_INFO[e.id] || {};
       const preview = miniPreview(e.id);
-
-      const batch = myBatch(s.id);
-      const assign = batch?.assignments?.find(a => a.experimentId === e.id);
-      let assignChip = '';
-      if (assign) {
-        const daysLeft = Math.ceil((assign.deadline - Date.now()) / 86400000);
-        const isLate = daysLeft < 0;
-        const label = isLate ? 'Overdue' : `Due ${new Date(assign.deadline).toLocaleDateString(undefined, {month:'short', day:'numeric'})}`;
-        assignChip = `<span class="chip ${isLate ? 'chip--red' : 'chip--orange'}">${label}</span>`;
-      }
 
       const el = document.createElement('div');
       el.className = 'exp-card3d';
@@ -890,7 +680,6 @@
               <div class="exp-card3d__title">${escapeHtml(e.title)}</div>
               <div class="exp-card3d__meta" style="flex-wrap:wrap; gap:6px">
                 <span class="chip">${escapeHtml(e.subject)}</span>
-                ${assignChip}
                 <span style="color:var(--ink-3);font-size:12px;margin-left:auto">${e.duration} min</span>
               </div>
               <div style="margin-top:4px; display:flex; justify-content:space-between; align-items:center;">
@@ -926,7 +715,7 @@
 
     function paint() {
       const list = filtered();
-      count.textContent = `${list.length} of ${all.length} published`;
+      count.textContent = `${list.length} of ${all.length} experiments`;
       grid.innerHTML = '';
       if (!list.length) {
         grid.innerHTML = `<div class="panel" style="grid-column:1/-1"><div class="empty-note">No experiment matches those filters.<br><button class="btn btn--sm" style="margin-top:12px" type="button" data-clear>${icons.svg('refresh', { size: 14 })}<span>Clear filters</span></button></div></div>`;
@@ -1059,25 +848,22 @@
     }
   };
 
-  function draftFor(userId, expId) { return drafts()[draftKey(userId, expId)] || null; }
-  function saveDraft(userId, expId, patch) {
-    store.update(s => {
+  function draftFor(expId) { return drafts()[expId] || null; }
+  function saveDraft(expId, patch) {
+    return store.update(s => {
       s.drafts = s.drafts || {};
-      const k = draftKey(userId, expId);
-      s.drafts[k] = Object.assign(
-        { readings: [], answers: {}, conclusion: '', updatedAt: Date.now() },
-        s.drafts[k] || {}, patch, { updatedAt: Date.now() }
+      s.drafts[expId] = Object.assign(
+        { readings: [], conclusion: '', updatedAt: Date.now() },
+        s.drafts[expId] || {}, patch, { updatedAt: Date.now() }
       );
     });
   }
-  function clearDraft(userId, expId) {
-    store.update(s => { if (s.drafts) delete s.drafts[draftKey(userId, expId)]; });
+  function clearDraft(expId) {
+    store.update(s => { if (s.drafts) delete s.drafts[expId]; });
   }
-    function quizzesView() {
-    const s = session();
-    const mySubs = mySubmissions(s.id);
-    
-    // Get all experiments that actually have quiz questions
+
+  function quizzesView() {
+    const results = quizResults();
     const allQuizzes = experiments().filter(e => e.quiz && e.quiz.length > 0);
 
     const root = document.createElement('div');
@@ -1093,11 +879,10 @@
 
       <div class="exp-grid" data-stagger>
         ${allQuizzes.map((e, i) => {
-          // Check if the student has submitted answers for this quiz
-          const sub = mySubs.find(x => x.experimentId === e.id && x.quizTotal > 0);
-          const isDone = !!sub && sub.quizScore != null;
-          const score = isDone ? `${sub.quizScore}/${sub.quizTotal}` : null;
-          
+          const res = results[e.id];
+          const isDone = !!res;
+          const score = isDone ? `${res.score}/${res.total}` : null;
+
           return `
             <div class="panel fade-up" style="display:flex;flex-direction:column;gap:12px;padding:20px;border-radius:20px;">
               <div class="exp-card__head">
@@ -1108,7 +893,7 @@
               </div>
               
               <div style="font-size:14px;color:var(--ink-3)">
-                ${e.quiz.length} question${e.quiz.length === 1 ? '' : 's'} · ${e.duration} min
+                ${e.quiz.length} question${e.quiz.length === 1 ? '' : 's'}
               </div>
 
               <div style="margin-top:auto; padding-top:16px; display:flex; align-items:center; justify-content:space-between; border-top:1px solid var(--line);">
@@ -1116,8 +901,6 @@
                   ? `<span class="chip chip--green">${icons.svg('check', { size: 12 })} Score: ${score}</span>`
                   : `<span class="chip chip--orange">Not taken yet</span>`
                 }
-                
-                <!-- This links to the NEW standalone quiz page -->
                 <a href="#/quiz/${e.id}" class="btn btn--primary btn--sm">
                   ${isDone ? 'Retake Quiz' : 'Start Quiz'} ${icons.svg('arrow-right', { size: 14 })}
                 </a>
@@ -1133,7 +916,7 @@
       root.innerHTML = `
         <div class="section-head"><h2>Quizzes</h2></div>
         <div class="panel">
-          <div class="empty-note">No quizzes have been published yet. Check back later!</div>
+          <div class="empty-note">No quizzes yet.</div>
         </div>
       `;
     }
@@ -1188,7 +971,6 @@
     return APPARATUS_ICONS.misc;
   }
   function experimentPage(id) {
-    const s = session();
     const exp = experimentById(id);
     if (!exp) { router.replace('/experiments'); return null; }
 
@@ -1201,10 +983,10 @@
       plot: { x: 'x', y: 'y', xLabel: 'x', yLabel: 'y', throughOrigin: false }
     };
 
-    const draft = draftFor(s.id, id) || { readings: [], answers: {}, conclusion: '' };
+    const draft = draftFor(id) || { readings: [], conclusion: '' };
     const readingRows = Array.isArray(draft.readings) ? draft.readings.slice() : [];
-    const answers = Object.assign({}, draft.answers || {});
     let conclusion = draft.conclusion || '';
+    const savedBefore = reports().filter(r => r.experimentId === id);
 
     const root = document.createElement('div');
     const heroId = 'exp-hero-' + exp.id;
@@ -1219,6 +1001,7 @@
             <span class="chip">${exp.duration} min</span>
             <span class="chip">${escapeHtml(exp.difficulty)}</span>
             <span class="chip">${icons.svg('clock', { size: 12 })} autosaves</span>
+            ${savedBefore.length ? `<span class="chip chip--green">${icons.svg('check', { size: 12 })} Completed</span>` : ''}
           </div>
         </div>
         <div style="text-align:right"><div class="card__eyebrow" style="margin-bottom:4px">Draft</div><div id="draft-state" style="font-size:13px;color:var(--ink-3)">Saved just now</div></div>
@@ -1292,9 +1075,9 @@
         <p style="color:var(--ink-3);font-size:15px;margin-bottom:12px">Two or three sentences. What did you find, and does it match the theory?</p>
         <textarea class="textarea" id="conclusion" placeholder="e.g. T² vs L is a straight line through the origin, so T ∝ √L as predicted…"></textarea>
         <div class="submit-bar">
-          <span class="submit-hint" id="submit-hint">Readings will be checked before you submit.</span>
+          <span class="submit-hint" id="submit-hint">Add readings and a conclusion to save your report.</span>
           <button class="btn" type="button" id="save-now">${icons.svg('check', { size: 16 })}<span>Save draft</span></button>
-          <button class="btn btn--primary" type="button" id="submit-report">${icons.svg('upload', { size: 16 })}<span>Submit report</span></button>
+          <button class="btn btn--primary" type="button" id="save-report" disabled aria-disabled="true">${icons.svg('download', { size: 16 })}<span>Save report</span></button>
         </div>
       </section>`;
 
@@ -1303,10 +1086,10 @@
     const plotEl = root.querySelector('#plot');
     const fitLineEl = root.querySelector('#fit-line');
     const conclEl = root.querySelector('#conclusion');
-    const quizBody = root.querySelector('#quiz-body');
     const hint = root.querySelector('#submit-hint');
     conclEl.value = conclusion;
 
+    let reportSaved = false;   // stops a late autosave from re-creating the draft
     let saveTimer = null;
     function markSaved() {
       const st = root.querySelector('#draft-state'); if (!st) return;
@@ -1314,12 +1097,13 @@
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => { st.textContent = 'Draft saved'; }, 1600);
     }
-    const autosave = debounce((patch) => { saveDraft(s.id, id, patch); markSaved(); }, 400);
+    const autosave = debounce((patch) => { if (reportSaved) return; saveDraft(id, patch); markSaved(); }, 400);
 
     const sim = hasSimulator ? VL.simulators.get(cfg.simulator) : null;
     const stage = root.querySelector('#sim-stage');
     const controls = root.querySelector('#sim-controls');
-    if (sim) sim.mount(stage, controls, () => {});
+    stopActiveSim();
+    if (sim) { sim.mount(stage, controls, () => {}); activeSim = sim; }
     else {
       stage.innerHTML = `<div class="empty-note" style="padding:44px 20px;text-align:center"><b style="display:block;font-size:15px;color:var(--ink-2);margin-bottom:6px">Simulator coming soon</b><span style="font-size:13px">This experiment's interactive simulation is still being built.</span></div>`;
       controls.innerHTML = '';
@@ -1346,7 +1130,7 @@
           const i = Number(b.dataset.i);
           if (b.dataset.act === 'del') {
             readingRows.splice(i, 1);
-            saveDraft(s.id, id, { readings: readingRows });
+            saveDraft(id, { readings: readingRows });
             markSaved(); paintObs(); updateSubmitState();
           } else editReading(i);
         });
@@ -1355,27 +1139,12 @@
     }
 
     function editReading(i) {
-      const row = readingRows[i] || {};
-      const dialog = document.createElement('div');
-      dialog.className = 'modal glass glass--refract open';
-      dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
-      dialog.innerHTML = `
-        <div class="modal__head">
-          <div class="modal__title">Edit reading ${i + 1}</div>
-          <button class="icon-btn" type="button" data-close aria-label="Close">${icons.svg('x', { size: 16 })}</button>
-        </div>
-        <div class="modal__body" style="display:flex;flex-direction:column;gap:16px">
-          ${safeCfg.columns.map(c => `<div class="field"><label class="field__label" for="ed-${c.key}">${escapeHtml(c.label)}${c.unit ? ` (${escapeHtml(c.unit)})` : ''}</label><input class="input" id="ed-${c.key}" type="text" value="${escapeHtml(String(row[c.key] ?? ''))}"></div>`).join('')}
-        </div>
-        <div class="modal__foot">
-          <button class="btn" type="button" data-close>Cancel</button>
-          <button class="btn btn--primary" type="button" data-save>Save</button>
-        </div>`;
-      const scrim = document.createElement('div'); scrim.className = 'modal-scrim open';
-      document.body.appendChild(scrim); document.body.appendChild(dialog);
-      const close = () => { dialog.remove(); scrim.remove(); };
-      scrim.addEventListener('click', close);
-      dialog.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
+      const row = Object.assign({}, readingRows[i] || {});
+      const { dialog, close } = openDialog({
+        title: `Edit reading ${i + 1}`,
+        body: `<div style="display:flex;flex-direction:column;gap:16px">${safeCfg.columns.map(c => `<div class="field"><label class="field__label" for="ed-${c.key}">${escapeHtml(c.label)}${c.unit ? ` (${escapeHtml(c.unit)})` : ''}</label><input class="input" id="ed-${c.key}" type="text" value="${escapeHtml(String(row[c.key] ?? ''))}"></div>`).join('')}</div>`,
+        foot: `<button class="btn" type="button" data-close>Cancel</button><button class="btn btn--primary" type="button" data-save>Save</button>`
+      });
       dialog.querySelector('[data-save]').addEventListener('click', () => {
         safeCfg.columns.forEach(c => {
           const v = dialog.querySelector('#ed-' + c.key).value;
@@ -1384,7 +1153,7 @@
           row[c.key] = Number.isFinite(num) && /^-?\d/.test(v) ? num : v;
         });
         readingRows[i] = row;
-        saveDraft(s.id, id, { readings: readingRows });
+        saveDraft(id, { readings: readingRows });
         markSaved(); close(); paintObs();
       });
       dialog.querySelector('.input')?.focus();
@@ -1396,7 +1165,7 @@
       const row = safeCfg.record(simState, readingRows);
       if (!row || Object.values(row).every(v => v == null)) { toast.warn('Nothing to record yet — adjust the simulator first.'); return; }
       readingRows.push(row);
-      saveDraft(s.id, id, { readings: readingRows });
+      saveDraft(id, { readings: readingRows });
       markSaved(); paintObs();
       const btn = e.currentTarget;
       btn.style.transform = 'scale(0.95)';
@@ -1484,73 +1253,56 @@
       } else fitLineEl.textContent = 'Add one more reading to fit a line.';
     }
 
-    
-      function playSound(type) {
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      if (type === 'correct') {
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
-        osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.1); // E5
-        osc.frequency.setValueAtTime(783.99, ctx.currentTime + 0.2); // G5
-        gain.gain.setValueAtTime(0.15, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-        osc.start(); osc.stop(ctx.currentTime + 0.5);
-      } else if (type === 'wrong') {
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(220, ctx.currentTime); // A3
-        osc.frequency.exponentialRampToValueAtTime(110, ctx.currentTime + 0.2); // A2
-        gain.gain.setValueAtTime(0.15, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
-        osc.start(); osc.stop(ctx.currentTime + 0.3);
-      }
-    } catch (e) { /* Audio not supported */ }
-  }
-    
-
-
     conclEl.addEventListener('input', () => { conclusion = conclEl.value; autosave({ conclusion }); updateSubmitState(); });
-    root.querySelector('#save-now').addEventListener('click', () => { saveDraft(s.id, id, { readings: readingRows, answers, conclusion }); markSaved(); toast.success('Draft saved.'); });
+    root.querySelector('#save-now').addEventListener('click', () => {
+      saveDraft(id, { readings: readingRows, conclusion });
+      markSaved(); toast.success('Draft saved.');
+    });
 
-       function updateSubmitState() {
+    // A report needs at least 2 readings and a real conclusion — an empty
+    // report can never be saved (checked here and again on click).
+    function missingForReport() {
       const need = [];
       if (readingRows.length < 2) need.push('at least 2 readings');
       if (conclusion.trim().length < 20) need.push('a conclusion (20+ characters)');
-      const btn = root.querySelector('#submit-report');
+      return need;
+    }
+
+    function updateSubmitState() {
+      const need = missingForReport();
+      const btn = root.querySelector('#save-report');
       const can = need.length === 0;
       btn.disabled = !can;
       btn.setAttribute('aria-disabled', String(!can));
-      hint.textContent = can ? 'Ready to submit. Your teacher will see this report.' : `Still need: ${need.join(', ')}.`;
+      hint.textContent = can ? 'Ready to save. Your report stays on this device.' : `Still need: ${need.join(', ')}.`;
     }
 
-        root.querySelector('#submit-report').addEventListener('click', () => {
-      const submission = {
-        id: 'sub_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-        studentId: s.id, studentName: s.name,
+    root.querySelector('#save-report').addEventListener('click', () => {
+      if (reportSaved) return;
+      const need = missingForReport();
+      if (need.length) { toast.warn(`Still need: ${need.join(', ')}.`); updateSubmitState(); return; }
+      const report = {
+        id: 'rep_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         experimentId: exp.id, experimentTitle: exp.title,
-        submittedAt: Date.now(),
-        readings: readingRows.slice(),
-        answers: {}, // Empty, filled by separate quiz page
-        quizScore: 0, quizTotal: exp.quiz ? exp.quiz.length : 0,
-        conclusion: conclusion.trim(),
-        status: 'pending', score: null, feedback: ''
+        savedAt: Date.now(),
+        readings: readingRows.map(r => Object.assign({}, r)),
+        conclusion: conclusion.trim()
       };
-      // ... rest of the save logic stays the same
-      const written = store.update(st => { st.submissions = st.submissions || []; st.submissions.unshift(submission); return true; });
-      if (!written) { toast.error('Could not save your report. Check storage, then try again.'); return; }
-      clearDraft(s.id, exp.id); markActiveToday(s.id);
+      const before = (store.get('reports', []) || []).length;
+      store.update(st => { st.reports = st.reports || []; st.reports.unshift(report); });
+      if ((store.get('reports', []) || []).length !== before + 1) {
+        toast.error('Could not save your report. Your phone may be out of storage.');
+        return;
+      }
+      reportSaved = true;
+      clearDraft(exp.id); markActiveToday();
       try { playSuccess(); } catch (err) { console.warn('[playSuccess]', err); }
-      toast.success('Report submitted. Nice work.');
+      toast.success('Report saved. Nice work.');
       setTimeout(() => router.go('/progress'), 700);
     });
 
     queueMicrotask(() => {
-      paintObs(); paintQuiz(); updateSubmitState();
+      paintObs(); updateSubmitState();
       const stepLinks = $$('.stepper__step', root);
       const sections = $$('.exp-section', root);
       stepLinks.forEach(link => link.addEventListener('click', (e) => {
@@ -1603,14 +1355,12 @@
     }
     requestAnimationFrame(frame);
   }
-    function quizView(id) {
-    const s = session();
+  function quizView(id) {
     const exp = experimentById(id);
     if (!exp || !exp.quiz || !exp.quiz.length) { router.replace('/quizzes'); return null; }
 
-    const mySubs = mySubmissions(s.id).filter(x => x.experimentId === id);
-    const latestSub = mySubs[0];
-    const answers = latestSub && latestSub.answers ? Object.assign({}, latestSub.answers) : {};
+    const previous = quizResults()[id];
+    const answers = {};   // every visit is a fresh attempt
 
     const root = document.createElement('div');
     root.innerHTML = `
@@ -1620,13 +1370,13 @@
           <h1>Quiz: ${escapeHtml(exp.title)}</h1>
           <div class="meta">
             <span class="chip chip--blue">${exp.quiz.length} Questions</span>
-            ${latestSub && latestSub.quizScore != null ? `<span class="chip chip--green">Previous Score: ${latestSub.quizScore}/${latestSub.quizTotal}</span>` : ''}
+            ${previous ? `<span class="chip chip--green">Last score: ${previous.score}/${previous.total}</span>` : ''}
           </div>
         </div>
       </div>
       <div class="panel" id="quiz-container"></div>
       <div class="submit-bar" style="margin-top: 20px; justify-content: flex-end;">
-        <button class="btn btn--primary btn--lg" id="submit-quiz" disabled>Submit Quiz</button>
+        <button class="btn btn--primary btn--lg" id="submit-quiz" disabled>Finish quiz</button>
       </div>
     `;
 
@@ -1679,31 +1429,17 @@
     submitBtn.addEventListener('click', () => {
       let right = 0;
       exp.quiz.forEach((q, i) => { if (answers[i] === q.correct) right++; });
-      
+
+      // Quiz scores are kept apart from reports: a quiz never counts as a saved report.
       store.update(st => {
-        st.submissions = st.submissions || [];
-        let sub = st.submissions.find(x => x.studentId === s.id && x.experimentId === id);
-        
-        if (sub) {
-          sub.answers = Object.assign({}, answers);
-          sub.quizScore = right;
-          sub.quizTotal = exp.quiz.length;
-        } else {
-          // If they haven't done the experiment yet, create a pending submission just for the quiz
-          st.submissions.unshift({
-            id: 'sub_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-            studentId: s.id, studentName: s.name,
-            experimentId: exp.id, experimentTitle: exp.title,
-            submittedAt: Date.now(),
-            readings: [], answers: Object.assign({}, answers),
-            quizScore: right, quizTotal: exp.quiz.length,
-            conclusion: '', status: 'pending', score: null, feedback: ''
-          });
-        }
+        st.quizResults = st.quizResults || {};
+        st.quizResults[id] = { score: right, total: exp.quiz.length, takenAt: Date.now() };
       });
-      
+      markActiveToday();
+
+      submitBtn.disabled = true;
       playSuccess();
-      toast.success(`Quiz submitted! You scored ${right}/${exp.quiz.length}.`);
+      toast.success(`Quiz finished! You scored ${right}/${exp.quiz.length}.`);
       setTimeout(() => router.go('/quizzes'), 1000);
     });
 
@@ -1711,45 +1447,38 @@
     return root;
   }
   /* ============================================================
-     Progress
+     Progress — a saved report marks an experiment as completed.
      ============================================================ */
   function progressView() {
-    const s = session();
     const all = experiments();
-    const mySubs = mySubmissions(s.id);
-    const graded = mySubs.filter(x => x.status === 'graded');
-    const avg = graded.length ? graded.reduce((a, b) => a + (b.score || 0), 0) / graded.length : 0;
-    const perfect = mySubs.some(x => x.quizTotal > 0 && x.quizScore === x.quizTotal);
-    const streak = streakDays(s.id);
+    const myReports = reports();
+    const results = quizResults();
+    const quizList = Object.values(results).filter(r => r && r.total > 0);
+    const quizAvg = quizList.length ? Math.round(quizList.reduce((a, r) => a + (r.score / r.total) * 100, 0) / quizList.length) : 0;
+    const perfect = quizList.some(r => r.score === r.total);
+    const streak = streakDays();
 
     const totalExps = all.length;
-    const completedExpIds = new Set();
-    mySubs.forEach(sub => { if (sub.status === 'graded' || sub.status === 'pending') completedExpIds.add(sub.experimentId); });
+    const completedExpIds = new Set(myReports.map(r => r.experimentId).filter(id => experimentById(id)));
     const draftMap = drafts();
-    let startedDrafts = 0;
-    Object.keys(draftMap).forEach(k => {
-      if (k.startsWith(s.id + '::')) {
-        const eid = k.split('::')[1];
-        if (!completedExpIds.has(eid)) startedDrafts++;
-      }
-    });
+    const startedDrafts = Object.keys(draftMap).filter(eid => !completedExpIds.has(eid) && statusFor(eid) === 'in-progress').length;
     const completed = completedExpIds.size;
     const remaining = Math.max(0, totalExps - completed);
     const pct = totalExps ? Math.round((completed / totalExps) * 100) : 0;
     const R = 52, C = 2 * Math.PI * R, dash = C * (pct / 100);
-    const perExp = all.map(e => ({ exp: e, status: statusFor(s.id, e.id) }));
+    const perExp = all.map(e => ({ exp: e, status: statusFor(e.id) }));
 
     const badges = [
-      { key: 'first', icon: 'flask', name: 'First Experiment', hint: 'Submit one report.', unlocked: mySubs.length >= 1 },
+      { key: 'first', icon: 'flask', name: 'First Experiment', hint: 'Save one report.', unlocked: myReports.length >= 1 },
       { key: 'streak', icon: 'sparkle', name: '3-Day Streak', hint: 'Open the lab three days in a row.', unlocked: streak >= 3 },
       { key: 'perfect', icon: 'award', name: 'Perfect Quiz', hint: 'Answer every question right.', unlocked: perfect },
-      { key: 'five', icon: 'star', name: 'Five Reports', hint: 'Submit five reports.', unlocked: mySubs.length >= 5 }
+      { key: 'five', icon: 'star', name: 'Five Reports', hint: 'Save five reports.', unlocked: myReports.length >= 5 }
     ];
+    const dotFor = { 'done': 'graded', 'in-progress': 'progress', 'new': 'new' };
 
     const root = document.createElement('div');
     root.innerHTML = `
-      <div class="section-head no-print"><h2>My progress</h2><button class="btn btn--sm" type="button" id="print-report">${icons.svg('download', { size: 14 })}<span>Print report</span></button></div>
-      <div class="print-title">Virtual Lab — Report for ${escapeHtml(s.name)}<small>Generated ${new Date().toLocaleString()}</small></div>
+      <div class="section-head"><h2>My progress</h2></div>
 
       <div class="panel fade-up progress-completion" data-stagger style="margin-bottom:16px">
         <span class="card__eyebrow">Course completion</span>
@@ -1764,14 +1493,14 @@
           <div style="min-width:0">
             <p style="font-size:15px;line-height:21px;color:var(--ink-2)"><b class="tnum">${completed}</b> experiment${completed === 1 ? '' : 's'} completed · <b class="tnum">${remaining}</b> remaining.</p>
             <div class="bar" style="margin-top:10px"><span class="bar__fill ${pct >= 75 ? 'bar__fill--green' : pct >= 40 ? '' : 'bar__fill--orange'}" style="transform:scaleX(${pct / 100});transform-origin:left"></span></div>
-            ${startedDrafts ? `<p style="font-size:13px;color:var(--ink-3);margin-top:10px">${startedDrafts} experiment${startedDrafts === 1 ? '' : 's'} started but not yet submitted.</p>` : ''}
+            ${startedDrafts ? `<p style="font-size:13px;color:var(--ink-3);margin-top:10px">${startedDrafts} experiment${startedDrafts === 1 ? '' : 's'} started but not saved yet.</p>` : ''}
           </div>
         </div>
       </div>
 
       <div class="stat-row" data-stagger>
-        <div class="stat fade-up"><div class="label">Reports submitted</div><span class="value tnum" data-count="${mySubs.length}">0</span><div class="sub">${mySubs.filter(x => x.status === 'pending').length} waiting on review</div></div>
-        <div class="stat fade-up"><div class="label">Average score</div><span class="value tnum" data-count="${avg}" data-decimals="1">0</span><div class="sub">${graded.length ? `across ${graded.length} graded report${graded.length === 1 ? '' : 's'}` : 'No graded reports yet'}</div></div>
+        <div class="stat fade-up"><div class="label">Reports saved</div><span class="value tnum" data-count="${myReports.length}">0</span><div class="sub">${completed} experiment${completed === 1 ? '' : 's'} completed</div></div>
+        <div class="stat fade-up"><div class="label">Quiz average</div><span class="value tnum" data-count="${quizAvg}" data-suffix="%">0</span><div class="sub">${quizList.length ? `${quizList.length} quiz${quizList.length === 1 ? '' : 'zes'} taken` : 'No quizzes taken yet'}</div></div>
         <div class="stat fade-up"><div class="label">Current streak</div><span class="value tnum" data-count="${streak}">0</span><div class="sub">${streak ? 'day' + (streak === 1 ? '' : 's') + ' in a row' : 'start one today'}</div></div>
       </div>
 
@@ -1782,32 +1511,150 @@
 
       <div class="section-head"><h2>Individual experiments</h2></div>
       <div class="panel" data-stagger>
-        ${perExp.length ? perExp.map(({ exp, status }) => {
-          const tone = status === 'graded' ? 'chip chip--green' : status === 'submitted' ? 'chip chip--orange' : status === 'in-progress' ? 'chip chip--orange' : status === 'changes' ? 'chip chip--red' : 'chip';
-          const label = status === 'graded' ? 'Graded' : status === 'submitted' ? 'Submitted' : status === 'in-progress' ? 'In progress' : status === 'changes' ? 'Changes asked' : 'Not started';
-          return `<div class="sub-row fade-up">
-            <span class="status-dot status-dot--${status === 'graded' ? 'graded' : status === 'submitted' ? 'submitted' : status === 'in-progress' ? 'progress' : 'new'}" aria-hidden="true"></span>
+        ${perExp.length ? perExp.map(({ exp, status }) => `<a class="sub-row fade-up" href="#/experiments/${exp.id}" style="color:inherit;text-decoration:none">
+            <span class="status-dot status-dot--${dotFor[status]}" aria-hidden="true"></span>
             <div style="min-width:0"><div class="sub-title">${escapeHtml(exp.title)}</div><div class="sub-meta">${escapeHtml(exp.subject)} · ${exp.duration} min</div></div>
-            <span class="${tone}">${label}</span>
-          </div>`;
-        }).join('') : `<div class="empty-note">No experiments have been published yet.</div>`}
+            ${statusChip(status)}
+          </a>`).join('') : `<div class="empty-note">No experiments yet.</div>`}
       </div>
 
-      <div class="section-head"><h2>Recent submissions</h2></div>
-      <div class="panel" data-stagger>
-        ${mySubs.length ? mySubs.map(x => {
-          const sTone = x.status === 'graded' ? 'chip chip--green' : x.status === 'changes' ? 'chip chip--red' : 'chip chip--orange';
-          const sLabel = x.status === 'graded' ? 'Graded' : x.status === 'changes' ? 'Changes asked' : 'Pending review';
-          return `<div class="sub-row fade-up">
-            <span class="status-dot status-dot--${x.status === 'graded' ? 'graded' : 'submitted'}" aria-hidden="true"></span>
-            <div style="min-width:0"><div class="sub-title">${escapeHtml(x.experimentTitle)}</div><div class="sub-meta">${relativeDay(x.submittedAt)} · quiz ${x.quizScore}/${x.quizTotal} · <span class="${sTone}">${sLabel}</span></div>
-            ${x.feedback ? `<div class="sub-meta" style="margin-top:6px;color:var(--ink-2)"><b style="font-weight:600">Teacher:</b> ${escapeHtml(x.feedback)}</div>` : ''}</div>
-            <div class="sub-score tnum">${x.score == null ? '—' : x.score}<small>/10</small></div>
-          </div>`;
-        }).join('') : `<div class="empty-note">No reports yet.</div>`}
+      <div class="section-head"><h2>Saved reports</h2></div>
+      <div class="panel" data-stagger id="report-list">
+        ${myReports.length ? myReports.map(r => `<div class="sub-row fade-up">
+            <span class="status-dot status-dot--graded" aria-hidden="true"></span>
+            <div style="min-width:0"><div class="sub-title">${escapeHtml(r.experimentTitle || (experimentById(r.experimentId) || {}).title || 'Experiment')}</div><div class="sub-meta">Saved ${relativeDay(r.savedAt)} · ${r.readings.length} reading${r.readings.length === 1 ? '' : 's'}</div></div>
+            <button class="btn btn--sm" type="button" data-view-report="${escapeHtml(r.id)}">${icons.svg('eye', { size: 14 })}<span>View</span></button>
+          </div>`).join('') : `<div class="empty-note">No reports yet. Finish an experiment and tap <b>Save report</b>.</div>`}
       </div>`;
 
-    root.querySelector('#print-report').addEventListener('click', () => window.print());
+    root.querySelectorAll('[data-view-report]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rep = myReports.find(r => r.id === btn.getAttribute('data-view-report'));
+        if (rep) openReport(rep);
+      });
+    });
+    return root;
+  }
+
+  /* A read-only look at a saved report. */
+  function openReport(rep) {
+    const cfg = EXP_CONFIG[rep.experimentId];
+    const columns = cfg ? cfg.columns : Object.keys(rep.readings[0] || {}).map(k => ({ key: k, label: k, unit: '', decimals: 2 }));
+    const cell = (v, c) => v == null ? '—' : (typeof v === 'number' ? v.toFixed(c.decimals) : String(v));
+    const title = rep.experimentTitle || (experimentById(rep.experimentId) || {}).title || 'Report';
+    openDialog({
+      title: escapeHtml(title),
+      body: `
+        <p style="font-size:13px;color:var(--ink-3);margin-bottom:12px">Saved ${escapeHtml(new Date(rep.savedAt).toLocaleString())}</p>
+        <div style="overflow:auto"><table class="obs-table"><thead><tr>${columns.map(c => `<th>${escapeHtml(c.label)}${c.unit ? ` (${escapeHtml(c.unit)})` : ''}</th>`).join('')}</tr></thead>
+        <tbody>${rep.readings.map(r => `<tr>${columns.map(c => `<td class="tnum">${escapeHtml(cell(r[c.key], c))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+        <h3 style="font-size:15px;font-weight:600;margin:18px 0 6px">Conclusion</h3>
+        <p style="font-size:15px;line-height:22px;color:var(--ink-2);white-space:pre-wrap">${escapeHtml(rep.conclusion)}</p>`,
+      foot: `<button class="btn btn--primary" type="button" data-close>Done</button>`
+    });
+  }
+
+  /* ============================================================
+     Settings
+     ============================================================ */
+  function refreshThemeIcons() {
+    const icon = theme.resolved() === 'dark' ? 'moon' : 'sun';
+    $$('[data-action="theme"]').forEach(btn => { btn.innerHTML = icons.svg(icon, { size: 18 }); });
+  }
+
+  function settingsView() {
+    const p = profile();
+    const modes = [
+      { id: 'auto', label: 'Auto' },
+      { id: 'light', label: 'Light' },
+      { id: 'dark', label: 'Dark' }
+    ];
+    const root = document.createElement('div');
+    root.className = 'settings';
+    root.innerHTML = `
+      <div class="section-head"><h2>Settings</h2></div>
+
+      <section class="panel settings__group">
+        <form id="name-form" class="field" novalidate>
+          <label class="field__label" for="set-name">Your name</label>
+          <div class="input-group">
+            <input class="input" id="set-name" type="text" maxlength="40" autocomplete="given-name" autocapitalize="words" value="${escapeHtml(p.name)}">
+            <button class="btn btn--primary" type="submit">Save</button>
+          </div>
+          <span class="field__error" id="set-name-err" hidden></span>
+        </form>
+      </section>
+
+      <section class="panel settings__group">
+        <div class="field__label" id="theme-label">Theme</div>
+        <div class="segmented segmented--three" role="radiogroup" aria-labelledby="theme-label" style="width:100%;margin-top:8px">
+          <span class="segmented__thumb" aria-hidden="true"></span>
+          ${modes.map(m => `<button class="segmented__btn" type="button" role="radio" data-mode="${m.id}">${m.label}</button>`).join('')}
+        </div>
+        <p class="field__hint" style="margin-top:8px">Auto uses dark mode from 6 PM to 6 AM.</p>
+      </section>
+
+      <section class="panel settings__group settings__list">
+        <a class="settings__row" id="privacy-link" href="${escapeHtml(VL.PRIVACY_URL)}" target="_blank" rel="noopener">
+          <span>${icons.svg('info', { size: 18 })}<span>Privacy policy</span></span>
+          ${icons.svg('chevron-right', { size: 16 })}
+        </a>
+        <div class="settings__row">
+          <span>${icons.svg('flask', { size: 18 })}<span>App version</span></span>
+          <span class="tnum" id="app-version" style="color:var(--ink-3)">${escapeHtml(VL.APP_VERSION)}</span>
+        </div>
+      </section>
+
+      <section class="panel settings__group">
+        <h3 class="settings__title">Delete all my data</h3>
+        <p class="settings__text">Removes your name, saved reports, quiz scores, drafts and settings from this device. This can't be undone.</p>
+        <button class="btn btn--danger" type="button" id="delete-all" style="margin-top:12px">${icons.svg('trash', { size: 16 })}<span>Delete all my data</span></button>
+      </section>`;
+
+    // Name
+    const form = root.querySelector('#name-form');
+    const nameEl = root.querySelector('#set-name');
+    const nameErr = root.querySelector('#set-name-err');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      nameErr.hidden = true;
+      const name = VL.cleanName(nameEl.value);
+      if (!name) { nameErr.textContent = 'Please type your name.'; nameErr.hidden = false; return; }
+      store.update(s => { s.profile = Object.assign({}, s.profile || {}, { name }); });
+      nameEl.value = name;
+      nameEl.blur();
+      renderShell();
+      toast.success('Name saved.');
+    });
+
+    // Theme
+    const thumb = root.querySelector('.segmented__thumb');
+    const paintModes = () => {
+      const current = theme.mode;
+      const idx = Math.max(0, modes.findIndex(m => m.id === current));
+      root.querySelectorAll('.segmented__btn').forEach((b, i) => b.setAttribute('aria-checked', String(i === idx)));
+      root.querySelectorAll('.segmented__btn').forEach((b, i) => b.setAttribute('aria-selected', String(i === idx)));
+      thumb.style.transform = `translateX(calc(${idx} * (100% + 3px)))`;
+    };
+    root.querySelectorAll('.segmented__btn').forEach(b => b.addEventListener('click', (e) => {
+      theme.set(b.dataset.mode, e);
+      paintModes(); refreshThemeIcons();
+    }));
+    paintModes();
+
+    // Delete everything (with an in-app confirmation, never a browser popup)
+    root.querySelector('#delete-all').addEventListener('click', () => {
+      const { dialog, close } = openDialog({
+        title: 'Delete all your data?',
+        body: `<p style="font-size:15px;line-height:22px;color:var(--ink-2)">Your name, ${reports().length} saved report${reports().length === 1 ? '' : 's'}, quiz scores and drafts will be removed from this device. You can't undo this.</p>`,
+        foot: `<button class="btn" type="button" data-close>Cancel</button><button class="btn btn--danger btn--primary" type="button" id="confirm-delete">Delete everything</button>`
+      });
+      dialog.querySelector('#confirm-delete').addEventListener('click', () => {
+        close();
+        VL.deleteAllData();
+      });
+    });
+
     return root;
   }
 
@@ -1816,58 +1663,79 @@
      ============================================================ */
   function notFoundView() {
     const root = document.createElement('div'); root.className = 'nf';
-    root.innerHTML = `<div class="nf__inner"><div class="nf__code">404</div><h1 style="font-size:24px;letter-spacing:-.018em;font-weight:600">That page isn't here</h1><p style="color:var(--ink-3);font-size:15px;line-height:22px">The link may be old, or the experiment was removed.</p><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px"><a class="btn btn--primary" href="#/home">${icons.svg('home', { size: 16 })}<span>Home</span></a><a class="btn" href="#/experiments">${icons.svg('flask', { size: 16 })}<span>Experiments</span></a></div></div>`;
+    root.innerHTML = `<div class="nf__inner"><div class="nf__code">404</div><h1 style="font-size:24px;letter-spacing:-.018em;font-weight:600">That page isn't here</h1><p style="color:var(--ink-3);font-size:15px;line-height:22px">The link may be old.</p><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px"><a class="btn btn--primary" href="#/home">${icons.svg('home', { size: 16 })}<span>Home</span></a><a class="btn" href="#/experiments">${icons.svg('flask', { size: 16 })}<span>Experiments</span></a></div></div>`;
     return root;
   }
-  VL.notFound = () => { const v = $('#view'); if (v) setView(wrap(notFoundView())); else renderShell(); };
+  VL.notFound = () => {
+    stopActiveSim();
+    if (!profile()) { router.replace('/welcome'); return; }
+    renderShell(); setView(wrap(notFoundView()));
+  };
 
   /* ============================================================
-     Palette
+     Palette (Ctrl+K on a computer, search icon on a phone)
      ============================================================ */
   function rebuildPalette() {
-    const s = session(); const items = [];
-    if (!s) { items.push({ label: 'Sign in', icon: 'user', group: 'Page', run: () => router.go('/signin') }); palette.setItems(items); return; }
-    const nav = s.role === 'admin' ? NAV_ADMIN : NAV_STUDENT;
-    nav.forEach(it => items.push({ label: it.label, hint: it.href.replace('#', ''), icon: it.icon, group: 'Page', run: () => router.go(it.href.replace('#', '')) }));
-    if (s.role === 'student') experiments().forEach(e => items.push({ label: e.title, hint: `${e.subject} · ${e.duration} min`, icon: 'flask', group: 'Experiment', run: () => router.go('/experiments/' + e.id) }));
-    items.push({ label: 'Theme: Light', icon: 'sun', group: 'Theme', run: () => theme.set('light') });
-    items.push({ label: 'Theme: Dark', icon: 'moon', group: 'Theme', run: () => theme.set('dark') });
-    items.push({ label: 'Theme: Auto (day/night)', icon: 'monitor', group: 'Theme', run: () => theme.set('auto') });
-    items.push({ label: 'Sign out', icon: 'logout', group: 'Account', run: () => { signOut(); toast.info('Signed out.'); router.replace('/signin'); } });
-    (VL.paletteExtra || []).forEach(i => items.push(i));
+    const items = [];
+    if (!profile()) { palette.setItems(items); return; }
+    NAV.forEach(it => items.push({ label: it.label, hint: it.href.replace('#', ''), icon: it.icon, group: 'Page', run: () => router.go(it.href.replace('#', '')) }));
+    experiments().forEach(e => items.push({ label: e.title, hint: `${e.subject} · ${e.duration} min`, icon: 'flask', group: 'Experiment', run: () => router.go('/experiments/' + e.id) }));
+    items.push({ label: 'Theme: Light', icon: 'sun', group: 'Theme', run: () => { theme.set('light'); refreshThemeIcons(); } });
+    items.push({ label: 'Theme: Dark', icon: 'moon', group: 'Theme', run: () => { theme.set('dark'); refreshThemeIcons(); } });
+    items.push({ label: 'Theme: Auto (day/night)', icon: 'monitor', group: 'Theme', run: () => { theme.set('auto'); refreshThemeIcons(); } });
     palette.setItems(items);
   }
 
   /* ============================================================
      Routes + boot
      ============================================================ */
+  // Every main screen: needs a name, stops any running simulator, draws the shell.
+  const screen = (build) => VL.requireProfile((params) => {
+    stopActiveSim();
+    renderShell();
+    const node = build(params);
+    if (node) setView(wrap(node));
+  });
+
   function registerRoutes() {
     router
-      .register('/', () => { const s = session(); router.replace(s ? (s.role === 'admin' ? '/admin' : '/home') : '/signin'); })
-      .register('/signin', () => { const s = session(); if (s) { router.replace(s.role === 'admin' ? '/admin' : '/home'); return; } renderShell(); setView(onboardingView()); })
-      .register('/home', VL.guardStudent(() => { renderShell(); setView(wrap(homeView())); }))
-      .register('/quizzes', VL.guardStudent(() => { renderShell(); setView(wrap(quizzesView())); }))
-      .register('/quiz/:id', VL.guardStudent(({ id }) => { renderShell(); const page = quizView(id); if (page) setView(wrap(page)); }))
-      .register('/experiments', VL.guardStudent(() => { renderShell(); setView(wrap(experimentsView())); }))
-      .register('/experiments/:id', VL.guardStudent(({ id }) => { renderShell(); const page = experimentPage(id); if (page) setView(wrap(page)); }))
-      .register('/progress', VL.guardStudent(() => { renderShell(); setView(wrap(progressView())); }));
+      .register('/', () => { router.replace(profile() ? '/home' : '/welcome'); })
+      .register('/welcome', () => {
+        if (profile()) { router.replace('/home'); return; }
+        stopActiveSim(); renderShell(); setView(welcomeView());
+      })
+      .register('/signin', () => { router.replace(profile() ? '/home' : '/welcome'); })   // old links
+      .register('/home', screen(() => homeView()))
+      .register('/experiments', screen(() => experimentsView()))
+      .register('/experiments/:id', screen(({ id }) => experimentPage(id)))
+      .register('/quizzes', screen(() => quizzesView()))
+      .register('/quiz/:id', screen(({ id }) => quizView(id)))
+      .register('/progress', screen(() => progressView()))
+      .register('/settings', screen(() => settingsView()));
     bus.on('route', () => { updateNavActive(); rebuildPalette(); });
-    bus.on('auth', () => { renderShell(); updateNavActive(); rebuildPalette(); });
+    bus.on('profile', () => { renderShell(); rebuildPalette(); });
+    bus.on('theme', () => refreshThemeIcons());
     bus.on('external-change', () => router.handle());
-    bus.on('reset', () => { seedStudentExtras(); toast.info('Demo data reset.'); const s = session(); if (s) router.replace(s.role === 'admin' ? '/admin' : '/home'); else router.replace('/signin'); });
+    bus.on('data-deleted', () => {
+      stopActiveSim();
+      theme._apply(theme.resolved());
+      renderShell(); rebuildPalette();
+      router.replace('/welcome');
+      toast.info('All your data was deleted from this device.');
+    });
   }
 
   ready(() => {
     VL.mountBackground(); VL.injectRefractFilter();
-    theme.init(); ensureSeed(); seedStudentExtras();
+    VL.migrate();
+    theme.init();
+    markActiveToday();
     registerRoutes(); renderShell(); rebuildPalette(); router.start();
     window.addEventListener('resize', debounce(updateNavActive, 120));
   });
 
   VL.app = {
-    session, signIn, signOut,
-    experiments, experimentById, submissions, statusFor, statusChip,
-    streakDays, setView, wrap, renderShell, updateNavActive,
-    seedStudentExtras, rebuildPalette, NAV_STUDENT, NAV_ADMIN
+    profile, experiments, experimentById, reports, quizResults, statusFor,
+    streakDays, setView, wrap, renderShell, updateNavActive, rebuildPalette, openDialog, NAV
   };
 })();

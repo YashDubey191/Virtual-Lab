@@ -1,6 +1,7 @@
 /* ============================================================
-   core.js — patched: theme (6 PM auto + no flash), 404 recursion,
-             router anchor direct-loads, demo-student migration.
+   core.js — helpers, local store + migration, theme, router,
+             dialogs stack, toasts, palette, background.
+   Everything is stored on this device only (localStorage).
    ============================================================ */
 
 window.VL = (function () {
@@ -58,16 +59,14 @@ window.VL = (function () {
 
   window.addEventListener('storage', (e) => { if (e.key === STORE_KEY) bus.emit('external-change'); });
 
-  // Legacy demo students removed from the seed, per Phase 2.
-  // Any existing store still containing them will be scrubbed by ensureSeed().
-  const LEGACY_DEMO_IDS = new Set(['u_1','u_2','u_3','u_4','u_5','u_6','u_7','u_8']);
+  // Shown in Settings. Keep in step with package.json "version" and
+  // android/app/build.gradle versionName (npm run build checks this).
+  const APP_VERSION = '1.0.0';
+  const PRIVACY_URL = 'https://yashdubey191.github.io/Virtual-Lab/docs/privacy-policy.html';
 
-  const SEED = {
-    __version: 1,
-    users: [
-      { id: 'u_admin', role: 'admin', name: 'Dr. Meera Iyer', email: 'meera@lab.edu', avatar: 'MI' }
-    ],
-        experiments: [
+  // The built-in experiment catalogue. It ships with the app and is
+  // never stored, so app updates can improve the content.
+  const EXPERIMENTS = [
       { id: 'e_pendulum', title: 'Simple Pendulum — length vs period', subject: 'Physics', difficulty: 'Easy', duration: 25, aim: 'Study how the period of a simple pendulum depends on its length and estimate g.', theory: 'For small angles the restoring force is proportional to displacement, so the motion is simple-harmonic. Theory predicts T = 2π√(L/g), independent of the mass of the bob.', apparatus: ['Retort stand', 'Cotton thread (~1.2 m)', 'Brass bob (20 g)', 'Metre scale', 'Stopwatch'], quiz: [ { q: 'If you double the length, the period…', options: ['doubles', 'grows by √2', 'halves', 'stays the same'], correct: 1 }, { q: 'The period depends on the mass of the bob.', options: ['True', 'False'], correct: 1 }, { q: 'A stopwatch reading of 20 oscillations is divided by 20 to reduce…', options: ['parallax', 'human reaction error', 'air drag', 'gravity'], correct: 1 } ], published: true, order: 0 },
       
       { id: 'e_ohm', title: "Ohm's Law — voltage, current, resistance", subject: 'Physics', difficulty: 'Easy', duration: 20, aim: 'Verify that current through a conductor is proportional to the potential difference across it.', theory: 'For a metallic conductor at constant temperature, V = IR. A plot of V against I is a straight line through the origin; its slope gives R.', apparatus: ['Battery eliminator (0–12 V)', 'Rheostat', 'Ammeter (0–1 A)', 'Voltmeter (0–10 V)', 'Connecting wires', 'Unknown resistor'], quiz: [ { q: 'The V–I graph for a resistor at constant temperature is…', options: ['a curve', 'a straight line through the origin', 'a horizontal line', 'a parabola'], correct: 1 }, { q: 'Doubling V while keeping R fixed will…', options: ['halve I', 'keep I the same', 'double I', 'square I'], correct: 2 }, { q: 'The SI unit of resistance is…', options: ['ampere', 'volt', 'ohm', 'watt'], correct: 2 } ], published: true, order: 1 },
@@ -85,76 +84,117 @@ window.VL = (function () {
       { id: 'e_refraction', title: "Refraction — Snell's Law", subject: 'Physics', difficulty: 'Medium', duration: 25, aim: 'Verify Snell\u2019s law n\u2081 sin i = n\u2082 sin r for light passing from air into glass.', theory: 'When light crosses a boundary between two transparent media, its direction changes. Snell\u2019s law relates the angle of incidence (i) and the angle of refraction (r): n\u2081 sin i = n\u2082 sin r, where n is the refractive index. For air (n\u2081 = 1.00) into glass (n\u2082 = 1.50), the ray bends toward the normal. A plot of sin i against sin r is a straight line through the origin with slope n\u2082/n\u2081.', apparatus: ['Glass slab', 'Laser pointer', 'Protractor', 'White paper', 'Pencil'], quiz: [ { q: 'When light goes from air into glass, it bends…', options: ['away from the normal', 'toward the normal', 'straight through', 'backwards'], correct: 1 }, { q: 'The refractive index of glass is roughly…', options: ['1.00', '1.33', '1.50', '2.00'], correct: 2 }, { q: 'A plot of sin i vs sin r for air → glass is…', options: ['a curve', 'a straight line through the origin', 'horizontal', 'vertical'], correct: 1 } ], published: true, order: 7 },
 
       { id: 'e_flame', title: 'Flame Test — identifying metal ions by colour', subject: 'Chemistry', difficulty: 'Easy', duration: 20, aim: 'Identify common metal ions by the characteristic colour they produce in a flame.', theory: 'When a metal salt is heated in a flame, electrons are excited to higher energy levels. As they fall back, they emit light of characteristic wavelengths given by E = hc/\u03bb. Each metal has a unique fingerprint \u2014 sodium yellow (589 nm), lithium crimson (670 nm), potassium lilac (766 nm), copper blue-green (510 nm).', apparatus: ['Nichrome wire loop', 'Bunsen burner', 'Concentrated HCl (to clean the loop)', 'Metal salt samples', 'Safety goggles'], quiz: [ { q: 'Sodium gives a \u2026 flame.', options: ['crimson red', 'golden yellow', 'lilac', 'blue-green'], correct: 1 }, { q: 'The colour of a flame test comes from\u2026', options: ['the wire loop', 'electron transitions in the metal', 'the salt melting', 'the flame temperature'], correct: 1 }, { q: 'The formula relating photon energy to wavelength is\u2026', options: ['E = mc\u00b2', 'E = hc/\u03bb', 'E = \u00bdmv\u00b2', 'E = hf\u00b2'], correct: 1 } ], published: true, order: 8 }
-    ],
-    submissions: [],
-    activity: [],
-    __seeded: false
-  };
+  ];
 
-  function buildSeedActivity() {
-    const days = []; const today = new Date(); const pattern = [4, 6, 3, 8, 5, 7, 4];
-    for (let i = 6; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate() - i); days.push({ date: d.toISOString().slice(0, 10), count: pattern[6 - i] }); }
-    return days;
-  }
-  function seedFromScratch() {
-    const fresh = cloneDeep(SEED);
-    fresh.__seeded = true;
-    fresh.activity = buildSeedActivity();
-    return fresh;
+  /* ─── Store layout (version 2, one person per device) ──────────────
+       profile      { name, createdAt }
+       reports      [{ id, experimentId, experimentTitle, savedAt, readings, conclusion }]
+       quizResults  { [experimentId]: { score, total, takenAt } }
+       drafts       { [experimentId]: { readings, conclusion, updatedAt } }
+       days         { 'YYYY-MM-DD': true }   — days the app was opened (streak)
+       theme        'auto' | 'light' | 'dark'
+     Nothing else is kept: no e-mail, no password, no teacher data. */
+  const DATA_VERSION = 2;
+
+  function cleanName(n) {
+    return String(n == null ? '' : n).replace(/\s+/g, ' ').trim().slice(0, 40);
   }
 
   /**
-   * Seed on first run; on subsequent runs, migrate the store idempotently:
-   *   • drop legacy demo students (Phase 2) from users / submissions / studentDays
-   *   • merge in any SEED.experiments not already present (by id)
-   * Never touches user-created students, experiments or submissions.
+   * One-time upgrade from the old multi-account store (version 1).
+   * Keeps the progress of the person who used this device and drops
+   * everything else — e-mail addresses, password hashes, the seeded
+   * teacher, other accounts, class batches and stored experiment copies.
    */
-  function ensureSeed() {
+  function migrate() {
     const s = store.read();
+    if (s.__version === DATA_VERSION) return false;
 
-    if (!s.__seeded) {
-      store.write(seedFromScratch());
-      bus.emit('seed');
-      return true;
+    const out = { __version: DATA_VERSION };
+    if (['auto', 'light', 'dark'].includes(s.theme)) out.theme = s.theme;
+
+    const subs = Array.isArray(s.submissions) ? s.submissions.filter(x => x && typeof x === 'object') : [];
+    const oldDrafts = (s.drafts && typeof s.drafts === 'object') ? s.drafts : {};
+    const students = Array.isArray(s.users) ? s.users.filter(u => u && u.role === 'student' && u.id) : [];
+
+    // Who used the app here? The signed-in student, otherwise the most recently active one.
+    let me = null;
+    if (s.session && s.session.role === 'student' && s.session.id) me = { id: s.session.id, name: s.session.name };
+    if (!me && students.length) {
+      const lastSeen = (u) => Math.max(
+        u.createdAt || 0,
+        ...subs.filter(x => x.studentId === u.id).map(x => x.submittedAt || 0),
+        ...Object.keys(oldDrafts).filter(k => k.startsWith(u.id + '::')).map(k => (oldDrafts[k] && oldDrafts[k].updatedAt) || 0)
+      );
+      const u = students.slice().sort((a, b) => lastSeen(b) - lastSeen(a))[0];
+      me = { id: u.id, name: u.name };
     }
 
-    let changed = false;
+    if (me) {
+      const name = cleanName(me.name || (students.find(u => u.id === me.id) || {}).name);
+      if (name) out.profile = { name, createdAt: Date.now() };
 
-    if (Array.isArray(s.users)) {
-      const before = s.users.length;
-      s.users = s.users.filter(u => !(u && LEGACY_DEMO_IDS.has(u.id)));
-      if (s.users.length !== before) changed = true;
+      const mine = subs.filter(x => x.studentId === me.id)
+        .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+
+      out.reports = mine
+        .filter(x => (Array.isArray(x.readings) && x.readings.length) || String(x.conclusion || '').trim())
+        .map(x => ({
+          id: x.id || uid('rep'),
+          experimentId: x.experimentId,
+          experimentTitle: x.experimentTitle || '',
+          savedAt: x.submittedAt || Date.now(),
+          readings: Array.isArray(x.readings) ? x.readings : [],
+          conclusion: String(x.conclusion || '')
+        }));
+
+      out.quizResults = {};
+      mine.forEach(x => {
+        const answered = x.answers && typeof x.answers === 'object' && Object.keys(x.answers).length;
+        if (!x.quizTotal || !answered || out.quizResults[x.experimentId]) return;
+        out.quizResults[x.experimentId] = { score: Number(x.quizScore) || 0, total: Number(x.quizTotal) || 0, takenAt: x.submittedAt || Date.now() };
+      });
+
+      out.drafts = {};
+      Object.keys(oldDrafts).forEach(k => {
+        const [owner, eid] = k.split('::');
+        const d = oldDrafts[k];
+        if (owner !== me.id || !eid || !d) return;
+        out.drafts[eid] = { readings: Array.isArray(d.readings) ? d.readings : [], conclusion: String(d.conclusion || ''), updatedAt: d.updatedAt || Date.now() };
+      });
+
+      const days = s.studentDays && s.studentDays[me.id];
+      if (days && typeof days === 'object') out.days = Object.assign({}, days);
     }
 
-    if (Array.isArray(s.submissions)) {
-      const before = s.submissions.length;
-      s.submissions = s.submissions.filter(sub => !(sub && LEGACY_DEMO_IDS.has(sub.studentId)));
-      if (s.submissions.length !== before) changed = true;
-    }
-
-    if (s.studentDays && typeof s.studentDays === 'object') {
-      for (const id of Object.keys(s.studentDays)) {
-        if (LEGACY_DEMO_IDS.has(id)) { delete s.studentDays[id]; changed = true; }
-      }
-    }
-
-    if (!Array.isArray(s.experiments)) s.experiments = [];
-    const haveIds = new Set(s.experiments.map(e => e && e.id).filter(Boolean));
-    for (const exp of SEED.experiments) {
-      if (!haveIds.has(exp.id)) {
-        s.experiments.push(cloneDeep(exp));
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      store.write(s);
-      bus.emit('seed');
-    }
-    return false;
+    store.write(out);
+    return true;
   }
 
-  function resetDemo() { store.write(seedFromScratch()); bus.emit('reset'); }
+  /** "Delete all my data": wipe everything this app stored on the device. */
+  function deleteAllData() {
+    store.clear();
+    try { sessionStorage.clear(); } catch (_) {}
+    store.write({ __version: DATA_VERSION });
+    bus.emit('data-deleted');
+  }
+
+  /* ─── Dialog stack ─────────────────────────────────────────────────
+     Every open dialog registers its close function here, so Escape (web)
+     and the Android back button close the top-most one first. */
+  const dialogs = {
+    _stack: [],
+    push(close) { this._stack.push(close); return () => this.remove(close); },
+    remove(close) { const i = this._stack.lastIndexOf(close); if (i >= 0) this._stack.splice(i, 1); },
+    get count() { return this._stack.length; },
+    closeTop() {
+      const close = this._stack[this._stack.length - 1];
+      if (!close) return false;
+      this._stack.pop();
+      try { close(); } catch (err) { console.error('[VL dialogs]', err); }
+      return true;
+    }
+  };
 
   const ICON_PATHS = {
     home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h3.5v-6h4v6H17a1 1 0 0 0 1-1V9.5"/>',
@@ -348,7 +388,8 @@ window.VL = (function () {
       root.style.setProperty('--reveal-r', r + 'px');
       root.classList.add('theme-reveal');
       const t = document.startViewTransition(() => this._apply(resolved));
-      t.finished.finally(() => root.classList.remove('theme-reveal'));
+      t.ready.catch(() => {});
+      t.finished.catch(() => {}).finally(() => root.classList.remove('theme-reveal'));
     }
   };
 
@@ -400,7 +441,12 @@ window.VL = (function () {
       const prev = this.current;
       this.current = { path, params, pattern: route.pattern };
       const run = () => { try { route.handler(params, { path, prev }); } catch (err) { console.error('[VL router]', err); } };
-      if (document.startViewTransition && !prefersReducedMotion()) { document.startViewTransition(run); } else { run(); }
+      if (document.startViewTransition && !prefersReducedMotion()) {
+        // A quick second navigation (e.g. "/" → "/home") skips the first
+        // animation; that's expected, so swallow the "skipped" rejection.
+        const t = document.startViewTransition(run);
+        t.ready.catch(() => {}); t.finished.catch(() => {});
+      } else { run(); }
       bus.emit('route', { path, params });
     },
 
@@ -464,15 +510,22 @@ window.VL = (function () {
       else if (e.key === 'Escape') { e.preventDefault(); this.close(); }
     },
     _choose(i) { const it = this._filtered[i]; if (!it) return; this.close(); try { it.run && it.run(); } catch (err) { console.error('[palette]', err); } },
+    _closer: null,
     show() {
       this.mount(); this.open = true; this.scrim.classList.add('open'); this.scrim.style.display = '';
+      this.root.style.visibility = 'visible'; this.root.style.pointerEvents = '';
       this.root.style.opacity = '1'; this.root.style.transform = 'translateX(-50%) translateY(0) scale(1)';
       this.input.value = ''; this._refresh(''); setTimeout(() => this.input.focus(), 30);
+      this._closer = () => this.close();
+      dialogs.push(this._closer);
     },
     close() {
       if (!this.open) return; this.open = false; this.scrim.classList.remove('open');
+      if (this._closer) { dialogs.remove(this._closer); this._closer = null; }
       this.root.style.opacity = '0'; this.root.style.transform = 'translateX(-50%) translateY(-8px) scale(.98)';
-      const scrim = this.scrim; setTimeout(() => { if (!this.open) { scrim.style.display = 'none'; } }, 220);
+      this.root.style.pointerEvents = 'none';
+      const scrim = this.scrim, root = this.root;
+      setTimeout(() => { if (!this.open) { scrim.style.display = 'none'; root.style.visibility = 'hidden'; } }, 220);
       if (document.activeElement === this.input) this.input.blur();
     },
     toggle() { this.open ? this.close() : this.show(); }
@@ -480,11 +533,7 @@ window.VL = (function () {
 
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.toggle(); }
-    else if (e.key === 'Escape' && palette.open) { palette.close(); }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      if (VL.requestAdminAccess) VL.requestAdminAccess();
-    }
+    else if (e.key === 'Escape' && dialogs.count) { e.preventDefault(); dialogs.closeTop(); }
   });
 
   function attachSpecular(root = document) {
@@ -658,8 +707,8 @@ window.VL = (function () {
 
   const api = {
     $, $$, h, clamp, fmt, uid, wait, debounce, escapeHtml, prefersReducedMotion, prefersDark,
-    store, bus, SEED: cloneDeep(SEED), ensureSeed, resetDemo, LEGACY_DEMO_IDS,
-    router, theme, toast, palette, icons,
+    store, bus, EXPERIMENTS, migrate, deleteAllData, cleanName, APP_VERSION, PRIVACY_URL,
+    router, theme, toast, palette, icons, dialogs,
     attachSpecular, attachTilt, observeReveals, countUp,
     mountBackground, injectRefractFilter, ready,
     notFound
