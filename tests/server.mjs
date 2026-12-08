@@ -29,7 +29,7 @@ export function serve(rootDir, port = 0) {
   return new Promise(ok => server.listen(port, '127.0.0.1', () => ok({ server, url: `http://127.0.0.1:${server.address().port}` })));
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
   const { url } = await serve(process.argv[2] || '.', Number(process.argv[3] || 8080));
   console.log('serving on', url);
 }

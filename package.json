@@ -4,9 +4,21 @@
   "private": true,
   "description": "Virtual Lab — practise science experiments on your phone.",
   "scripts": {
-    "test": "node tests/run.mjs"
+    "build": "node scripts/build-www.mjs",
+    "sync": "npm run build && cap sync android",
+    "icons": "node scripts/render-icons.mjs --android",
+    "test": "node tests/run.mjs",
+    "apk:debug": "npm run sync && node scripts/gradle.mjs assembleDebug",
+    "aab:release": "npm run sync && node scripts/gradle.mjs bundleRelease",
+    "open:android": "cap open android"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
     "playwright": "^1.65.2"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.1"
   }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch screen for Android 8–11 (Android 12+ uses the splash attributes in styles.xml). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/app_background" />
+    <item android:width="120dp" android:height="120dp" android:gravity="center"
+        android:drawable="@drawable/splash_icon" />
+</layer-list>

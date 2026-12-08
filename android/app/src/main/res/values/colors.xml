@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's blue (same as the "blue" token in css/tokens.css). -->
+    <color name="brand_blue">#007AFF</color>
+    <!-- Page background (same as the "bg-1" token in css/tokens.css). -->
+    <color name="app_background">#F2F4F9</color>
+    <color name="colorPrimary">#007AFF</color>
+    <color name="colorPrimaryDark">#0062CC</color>
+    <color name="colorAccent">#007AFF</color>
+</resources>

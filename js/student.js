@@ -1500,7 +1500,7 @@
 
       <div class="stat-row" data-stagger>
         <div class="stat fade-up"><div class="label">Reports saved</div><span class="value tnum" data-count="${myReports.length}">0</span><div class="sub">${completed} experiment${completed === 1 ? '' : 's'} completed</div></div>
-        <div class="stat fade-up"><div class="label">Quiz average</div><span class="value tnum" data-count="${quizAvg}" data-suffix="%">0</span><div class="sub">${quizList.length ? `${quizList.length} quiz${quizList.length === 1 ? '' : 'zes'} taken` : 'No quizzes taken yet'}</div></div>
+        <div class="stat fade-up"><div class="label">Quiz average</div>${quizList.length ? `<span class="value tnum" data-count="${quizAvg}" data-suffix="%">0</span>` : '<span class="value" aria-label="none yet">–</span>'}<div class="sub">${quizList.length ? `${quizList.length} quiz${quizList.length === 1 ? '' : 'zes'} taken` : 'No quizzes taken yet'}</div></div>
         <div class="stat fade-up"><div class="label">Current streak</div><span class="value tnum" data-count="${streak}">0</span><div class="sub">${streak ? 'day' + (streak === 1 ? '' : 's') + ' in a row' : 'start one today'}</div></div>
       </div>
 

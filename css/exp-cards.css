@@ -459,7 +459,15 @@
   .home-hero-center { min-height: calc(100dvh - 140px); }
   .hero-title { font-size: 52px; }
   .hero-sub { font-size: 18px; margin-bottom: 32px; }
-  .btn-hero { width: 100%; max-width: 300px; }
+  .btn-hero { width: 100%; max-width: 300px; white-space: nowrap; }
+}
+/* Small phones: less padding so the title and button fit nicely. */
+@media (max-width: 440px) {
+  .home-hero-center { padding: 20px 4px 24px; }
+  .hero-glass-panel { padding: 36px 22px; border-radius: 30px; }
+  .hero-title { font-size: 44px; margin-bottom: 16px; }
+  .hero-sub { margin-bottom: 26px; }
+  .btn-hero { font-size: 17px; padding: 0 22px; }
 }
 
 /* Flame Test Flicker */

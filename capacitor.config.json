@@ -1,0 +1,15 @@
+{
+  "appId": "com.yashdubey.virtuallab",
+  "appName": "Virtual Lab",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "DEFAULT",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}

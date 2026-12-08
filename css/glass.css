@@ -615,6 +615,7 @@ a:hover { text-decoration: underline; }
 .bar__fill {
   position: absolute;
   inset: 0 auto 0 0;
+  width: 100%;              /* scaled down with transform: scaleX(pct) */
   background: var(--blue);
   border-radius: inherit;
   transform-origin: left center;
