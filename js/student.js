@@ -1315,6 +1315,11 @@
           if (!en.isIntersecting) return;
           const sid = en.target.id.replace(/^sec-/, '');
           stepLinks.forEach(a => a.dataset.step === sid ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'));
+          // On a narrow phone the bar scrolls sideways: keep the current step in view.
+          const cur = stepLinks.find(a => a.dataset.step === sid), nav = cur && cur.parentElement;
+          if (nav && nav.scrollWidth > nav.clientWidth) {
+            nav.scrollTo({ left: cur.offsetLeft - (nav.clientWidth - cur.offsetWidth) / 2, behavior: VL.prefersReducedMotion() ? 'auto' : 'smooth' });
+          }
         });
       }, { rootMargin: '-30% 0px -60% 0px', threshold: 0 });
       sections.forEach(sec => io.observe(sec));

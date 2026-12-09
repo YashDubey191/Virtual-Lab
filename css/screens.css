@@ -553,6 +553,12 @@
     inset 0 1px 0 rgba(255, 255, 255, .90),
     0 8px 24px rgba(15, 20, 40, .08);
 }
+/* Below 1024px the topbar is sticky too, so park the stepper under it
+   instead of letting the two overlap when the page scrolls. */
+@media (max-width: 1023.98px) {
+  .stepper { top: calc(var(--safe-top) + 58px); }
+  .exp-section { scroll-margin-top: calc(var(--safe-top) + 122px); }
+}
 :root[data-theme="dark"] .stepper {
   background: rgba(24, 26, 34, .70);
   border-color: rgba(255, 255, 255, .10);
